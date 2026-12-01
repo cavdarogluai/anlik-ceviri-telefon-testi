@@ -9,6 +9,14 @@
 <style>
 [hidden]{display:none}*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#f3f6f5;color:#142a32;font:1.05rem/1.5 system-ui,sans-serif;padding:24px}main{width:min(100%,26rem)}h1{line-height:1.15;font-size:2.4rem;letter-spacing:-.04em}p{color:#405661}a{display:block;text-align:center;padding:1rem;text-decoration:none;background:#006859;border-radius:1rem;color:white;font-weight:650}a:focus-visible{outline:3px solid #1667c1;outline-offset:3px}
 </style>
-<main><h1>Anlık Çeviri</h1><p id="help">Görüşme davetinizi uygulamada açın.</p><a id="open" hidden>Uygulamada aç</a></main>
-<script src="native-join.js"></script>
+<main>
+  <h1>Anlık Çeviri</h1>
+  <p id="help">Görüşme davetinizi uygulamada açın.</p>
+  <a id="open" hidden>Uygulamada aç</a>
+  <details id="fallback" hidden>
+    <summary>Düğme uygulamayı açmıyor</summary>
+    <p id="copy-help"></p>
+  </details>
+</main>
+<script src="native-join.js?v=c11dfa09aa"></script>
 </html>
