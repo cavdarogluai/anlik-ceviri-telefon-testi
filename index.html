@@ -14,7 +14,7 @@
 <p id="modeHelp"></p>
 <section id="entrance">
 <label><span id="myLabel"></span><select id="lang"><option value="tr">Türkçe</option><option value="bg">Български</option><option value="en">English</option></select></label>
-<p id="privacy"></p><button id="enter" class="primary"></button>
+<p id="privacy"></p><button id="enter" class="primary"></button> <button id="newRoom" hidden></button>
 </section>
 <section id="session" hidden>
 <div class="row"><strong id="identity"></strong><button id="exitBtn"></button></div>
@@ -22,9 +22,9 @@
 <div id="shareFallback" hidden><label><span id="shareLabel"></span><input id="shareURL" readonly></label></div>
 <hr><button id="talk" class="primary" disabled></button> <small id="limit"></small>
 <p id="activity" role="status" aria-live="polite"></p>
-<label><span id="typeLabel"></span><textarea rows="2" id="draft" maxlength="400"></textarea></label>
+<label><span id="typeLabel"></span><textarea autocomplete="off" rows="2" id="draft" maxlength="400"></textarea></label>
 <button id="send" disabled></button>
 </section>
 <p id="notice" role="status" aria-live="polite"></p>
 <section id="transcript" hidden><div class="row"><h2 id="subtitles"></h2><button id="repeat" disabled></button></div><div role="log" aria-live="polite" id="log"></div></section>
-</main><script src="room.js"></script></body></html>
+</main><script src="room.js?v=privacy2"></script></body></html>

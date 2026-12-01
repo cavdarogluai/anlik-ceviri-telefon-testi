@@ -28,17 +28,47 @@ const words={
  wait:'Waiting for the second phone. Share this room link.',peer:'Connected',same:'Both phones chose the same language. One person can leave and rejoin with another language.',
  talk:'🎙 Speak',finish:'■ Finish and send',limit:'Up to 12 seconds',typeLabel:'Type a message or dictate with the keyboard',send:'Send',subtitles:'Conversation',repeat:'Replay last translation',mine:'Me',other:'Partner',ready:'Tap to speak.',heard:'Recognising speech…',translating:'Translating…',recording:'Listening…',sent:'Sent.',empty:'No speech recognised. Try again or type.',playing:'Playing translation.',blocked:'Tap “Replay last translation” to hear it.',mic:'Check microphone permission or use keyboard dictation.',copied:'Private room link copied.',error:'Test server unavailable. Check your connection and retry.',full:'Two phones are already in this room. Open the page without the private link for a new room.',denied:'Your room may have expired. Please rejoin.',retry:'Translation not sent. You can resend the text.',pending:'Connecting…',missing:'Your partner has not joined yet.',shareFail:'Select and copy the link.'}
 };
+Object.assign(words.tr,{
+ nearHint:'Birinci telefon odayı açar. İkinci telefon tek kullanımlık davetle katılır. Yan yanayken kulaklık takın.',
+ farHint:'Bir oda açıp tek kullanımlık daveti diğer telefona gönderin.',
+ privacy:'Ses kısa parçalar halinde HTTPS ve Cloudflare üzerinden test Mac’ine gider. Konuşma burada yazıya çevrilir ve Google’ın yerel modeliyle çevrilir. Uçtan uca şifreleme yoktur. Örnek cümleler kullanın.',
+ create:'Yeni oda aç',enter:'Daveti kullan ve katıl',exitBtn:'Görüşmeyi bitir',share:'Tek kullanımlık daveti kopyala',
+ wait:'Diğer telefona daveti gönderin. Bağlantıyı ilk kullanan kişi katılır.',same:'İki telefon aynı dili seçti.',
+ ended:'Görüşme sona erdi. Bu ekrandaki konuşma temizlendi.',denied:'Bu davet kullanılmış veya süresi dolmuş.',offlineEnd:'Bu telefondaki konuşma temizlendi. Sunucuya ulaşılamazsa oda bağlantı zaman aşımıyla kapanır.',
+ newRoom:'Yeni oda aç',different:'Ev sahibinden farklı bir dil seçin.'});
+Object.assign(words.bg,{
+ nearHint:'Първият телефон отваря стаята. Вторият влиза с еднократната покана. Използвайте слушалки.',
+ farHint:'Отворете стая и изпратете еднократната покана на другия телефон.',
+ privacy:'Речта минава през HTTPS и Cloudflare до тестовия Mac. Там се разпознава и превежда с локален модел на Google. Няма криптиране от край до край. Използвайте примерни изречения.',
+ create:'Отворете нова стая',enter:'Използвайте поканата',exitBtn:'Завършете разговора',share:'Копирайте еднократната покана',
+ wait:'Изпратете поканата на втория телефон. Първият, който я използва, влиза.',same:'Двата телефона избраха един и същ език.',
+ ended:'Разговорът приключи. Съдържанието на този екран е изчистено.',denied:'Поканата е използвана или е изтекла.',offlineEnd:'Съдържанието на този телефон е изчистено. При липса на връзка стаята се затваря след изтичане на времето за изчакване.',
+ newRoom:'Нова стая',different:'Изберете език, различен от този на домакина.'});
+Object.assign(words.en,{
+ nearHint:'Open a room on one phone and use its single-use invitation on the second. Wear headphones when sitting together.',
+ farHint:'Open a room and send its single-use invitation to the other phone.',
+ privacy:'Audio travels in short turns over HTTPS through Cloudflare to the test Mac. Speech recognition and Google’s translation model run there. This is not end-to-end encrypted. Use sample phrases.',
+ create:'Create a room',enter:'Use invitation and join',exitBtn:'End conversation',share:'Copy single-use invitation',
+ wait:'Send the invitation to the second phone. The first person to use it joins.',same:'Both phones chose the same language.',
+ ended:'The conversation ended. Its contents were cleared from this screen.',denied:'This invitation was used or has expired.',offlineEnd:'This phone was cleared. If the server cannot be reached, the room closes after the connection timeout.',
+ newRoom:'Create a new room',different:'Choose a language different from the host’s.'});
 const w=k=>words[el('ui').value][k];
 const note=k=>{el('notice').textContent=k?w(k):''};
 const activity=k=>{el('activity').textContent=k?w(k):''};
 const hex=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),x=>x.toString(16).padStart(2,'0')).join('');
-const frag=new URLSearchParams(location.hash.slice(1));
-let room=frag.get('r'),key=frag.get('k'),mode=frag.get('mode')==='far'?'far':'near';
-if(!/^[a-f0-9]{32}$/.test(room)||!/^[a-f0-9]{64}$/.test(key)){room=hex(16);key=hex(32)}
-function setURL(){history.replaceState(null,'','#'+new URLSearchParams({r:room,k:key,mode}))}
-setURL();
-let client=hex(16);
-try{const id='room-client-'+room;client=sessionStorage.getItem(id)||client;sessionStorage.setItem(id,client)}catch{}
+function initialInvitation(){
+ const params=new URLSearchParams(location.hash.slice(1));
+ return {room:params.get('r'),key:params.get('k'),mode:params.get('mode')==='far'?'far':'near'};
+}
+let {room,key,mode}=initialInvitation();
+let guest=Boolean(room||key),expired=false,client=hex(16),token=null;
+let sessionRequests=new AbortController(),viewEpoch=0,lastContact=0,watchdog;
+function forgetURL(){history.replaceState(null,'',location.pathname+location.search)}
+function invitationURL(){
+ const url=new URL(location.href);
+ url.hash=new URLSearchParams({r:room,k:key,mode});
+ return url.href;
+}
 const state={joined:false,joining:false,active:false,busy:false,peer:null,seq:0,generation:0,last:null};
 let timer,media,recordStop,stream,context,player,playGeneration=0,sendID,sendContent;
 function render(){
@@ -53,12 +83,17 @@ function render(){
  const allowed=state.joined&&state.peer&&state.peer!==el('lang').value&&!state.busy;
  el('talk').disabled=!allowed&&!state.active;
  el('send').disabled=!allowed||state.active||!el('draft').value.trim();
- el('enter').disabled=state.joining;
+ el('enter').textContent=w(guest?'enter':'create');
+ el('enter').disabled=state.joining||expired;
+ el('newRoom').textContent=w('newRoom');el('newRoom').hidden=!expired;
+ el('lang').disabled=state.joining;
+ el('share').hidden=guest||!key||Boolean(state.peer);
  el('repeat').disabled=!state.last||state.active;
  el('entrance').hidden=state.joined;el('session').hidden=!state.joined;el('transcript').hidden=!state.joined;
 }
 async function request(path,data={},timeout=18000){
- const response=await fetch(API+path,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({room,key,client,...data}),signal:AbortSignal.timeout(timeout)});
+ const auth=path==='/room'?{client}:path==='/join'?{client,room,key}:{client,room,token};
+ const response=await fetch(API+path,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({...auth,...data}),signal:AbortSignal.any([sessionRequests.signal,AbortSignal.timeout(timeout)])});
  if(!response.ok){const err=Error('http');err.status=response.status;throw err}return response;
 }
 async function json(path,data,timeout){return (await request(path,data,timeout)).json()}
@@ -72,6 +107,7 @@ function unlock(){
  try{context ||= new (window.AudioContext||window.webkitAudioContext)();context.resume().catch(()=>{})}catch{}
 }
 async function play(msg,gen){
+ if(!state.joined||gen!==state.generation||document.hidden)return;
  if(!context||context.state!=='running'){activity('blocked');return}
  const playToken=playGeneration;
  try{
@@ -83,33 +119,72 @@ async function play(msg,gen){
  }catch{if(gen===state.generation)activity('blocked')}
 }
 let playback=Promise.resolve();
-function queueAudio(msg){const gen=state.generation;playback=playback.then(()=>play(msg,gen)).catch(()=>{})}
+function queueAudio(msg){
+ const gen=state.generation,epoch=viewEpoch;
+ playback=playback.then(()=>{if(gen===state.generation&&epoch===viewEpoch)return play(msg,gen)}).catch(()=>{});
+}
 function cancelSound(){playGeneration++;if(player){try{player.stop()}catch{}player=null}}
+function wipeContent(){
+ viewEpoch++;
+ clearTimeout(recordStop);
+ if(media){media.ondataavailable=null;media.onstop=null;if(media.state==='recording')media.stop();media=null}
+ stream?.getTracks().forEach(t=>t.stop());stream=null;
+ cancelSound();playback=Promise.resolve();state.active=false;state.last=null;sendID=sendContent=null;
+ el('draft').value='';el('log').replaceChildren();el('shareURL').value='';el('shareFallback').hidden=true;
+ activity('');
+}
 function clean(){
- state.generation++;state.joined=false;state.joining=false;state.peer=null;state.active=false;state.busy=false;state.last=null;
- clearTimeout(timer);clearTimeout(recordStop);if(media?.state==='recording')media.stop();stream?.getTracks().forEach(t=>t.stop());
- cancelSound();state.seq=0;sendID=sendContent=null;
- el('draft').value='';el('log').replaceChildren();el('shareFallback').hidden=true;activity('');render();
+ state.generation++;sessionRequests.abort();sessionRequests=new AbortController();
+ clearTimeout(timer);clearInterval(watchdog);wipeContent();
+ if(context){context.close().catch(()=>{});context=null}
+ state.joined=false;state.joining=false;state.peer=null;state.busy=false;state.seq=0;
+ room=key=token=null;client=hex(16);guest=false;expired=false;forgetURL();render();
+}
+function endRoom(background=false){
+ if(!state.joined)return;
+ const body=JSON.stringify({room,client,token});
+ const ending=fetch(API+'/leave',{method:'POST',headers:{'Content-Type':'application/json'},
+   body,cache:'no-store',keepalive:true,signal:AbortSignal.timeout(6000)});
+ clean();const gen=state.generation;note('ended');
+ ending.then(res=>{if(!res.ok&&![404,410].includes(res.status))throw Error()})
+   .catch(()=>{if(!background&&gen===state.generation&&!state.joined)note('offlineEnd')});
 }
 async function poll(gen){
  if(!state.joined||state.generation!==gen)return;
  try{
   const data=await json('/poll',{after:state.seq});
   if(state.generation!==gen)return;
-  state.peer=data.peerLanguage||null;render();
-  for(const msg of data.messages||[]){if(msg.seq<=state.seq)continue;state.seq=msg.seq;state.last=msg;line(msg.text,msg.language,false);render();queueAudio(msg)}
+  lastContact=Date.now();
+  state.peer=data.peerLanguage||null;
+  if(state.peer){key=null;el('shareURL').value='';el('shareFallback').hidden=true}
+  render();
+  for(const msg of data.messages||[]){if(document.hidden)break;if(msg.seq<=state.seq)continue;state.seq=msg.seq;state.last=msg;line(msg.text,msg.language,false);render();queueAudio(msg)}
   if(el('notice').dataset.offline){delete el('notice').dataset.offline;note('')}
- }catch(e){if(gen!==state.generation)return;if([403,404,410].includes(e.status)){clean();note('denied');return}note('error');el('notice').dataset.offline='1'}
+ }catch(e){if(gen!==state.generation)return;if([403,404,410].includes(e.status)){clean();note('ended');return}note('error');el('notice').dataset.offline='1'}
  if(gen===state.generation)timer=setTimeout(()=>poll(gen),1100);
 }
+el('newRoom').onclick=()=>{clean();note('')};
 el('enter').onclick=async()=>{
- unlock();state.joining=true;render();note('pending');
+ if(state.joining||state.joined||expired)return;
+ unlock();state.joining=true;render();note('pending');const gen=state.generation;
  try{
-  await json('/room',{});const data=await json('/join',{language:el('lang').value});
-  state.joined=true;state.joining=false;state.peer=data.peerLanguage;note('');activity('ready');render();poll(++state.generation);
- }catch(e){state.joining=false;render();note(e.status===409?'full':'error')}
+  const data=await json(guest?'/join':'/room',{language:el('lang').value});
+  if(gen!==state.generation)return;
+  if(!data.token||(!guest&&(!data.room||!data.key)))throw Error();
+  if(guest){key=null;forgetURL()}else{room=data.room;key=data.key}
+  token=data.token;state.joined=true;state.joining=false;state.peer=data.peerLanguage;
+  note('');activity('ready');render();lastContact=Date.now();
+  watchdog=setInterval(()=>{if(state.joined&&Date.now()-lastContact>25000)endRoom()},2000);
+  poll(++state.generation);
+ }catch(e){
+  if(gen!==state.generation)return;
+  state.joining=false;
+  if(guest&&[400,403,404,409,410].includes(e.status)){expired=true;room=key=null;forgetURL();note('denied')}
+  else note(e.status===422?'different':'error');
+  render();
+ }
 };
-el('exitBtn').onclick=async()=>{if(!state.joined)return;el('exitBtn').disabled=true;try{await json('/leave',{},4000)}catch{}finally{clean();el('exitBtn').disabled=false;note('')}};
+el('exitBtn').onclick=()=>endRoom();
 async function sendText(text,gen){
  if(!text.trim()||gen!==state.generation)return;
  activity('translating');el('draft').value=text;
@@ -117,7 +192,7 @@ async function sendText(text,gen){
  try{
   await json('/send',{text,id:sendID},35000);
   if(gen!==state.generation)return;
-  line(text,el('lang').value,true);el('draft').value='';sendID=sendContent=null;activity('sent');note('');
+  if(!document.hidden)line(text,el('lang').value,true);el('draft').value='';sendID=sendContent=null;activity('sent');note('');
  }catch(e){if(gen===state.generation){activity('');note(e.status===409?'missing':'retry')}}
 }
 el('send').onclick=async()=>{if(state.busy||!state.joined)return;unlock();state.busy=true;render();try{await sendText(el('draft').value.trim(),state.generation)}finally{state.busy=false;render()}};
@@ -125,12 +200,12 @@ el('draft').oninput=render;
 el('talk').onclick=async()=>{
  if(state.active){if(media?.state==='recording')media.stop();return}
  if(state.busy||!state.peer)return;
- const gen=state.generation;
+ const gen=state.generation,epoch=viewEpoch;
  note('');unlock();cancelSound();state.busy=true;render();
  try{
   if(!window.MediaRecorder||!navigator.mediaDevices?.getUserMedia)throw Error();
   const input=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
-  if(gen!==state.generation){input.getTracks().forEach(t=>t.stop());return}
+  if(gen!==state.generation||epoch!==viewEpoch){input.getTracks().forEach(t=>t.stop());if(gen===state.generation){state.busy=false;render()}return}
   stream=input;
   const mime=['audio/webm;codecs=opus','audio/mp4','audio/webm'].find(t=>MediaRecorder.isTypeSupported(t));
   const recorder=new MediaRecorder(input,mime?{mimeType:mime}:undefined),parts=[];
@@ -142,9 +217,11 @@ el('talk').onclick=async()=>{
    try{
     const blob=new Blob(parts,{type:recorder.mimeType});
     const audio=await new Promise((ok,fail)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=fail;reader.readAsDataURL(blob)});
+    if(gen!==state.generation)return;
     const result=await json('/transcribe',{audio,mime:blob.type},90000);
     if(gen!==state.generation)return;
     const text=(result.text||'').trim();
+    if(epoch!==viewEpoch)return;
     if(text)await sendText(text.slice(0,400),gen);else activity('empty');
    }catch(e){if(gen===state.generation){if(e.status===422){activity('empty')}else{activity('');note('error')}}}
    finally{if(gen===state.generation){state.busy=false;render()}}
@@ -153,12 +230,23 @@ el('talk').onclick=async()=>{
   recordStop=setTimeout(()=>{if(recorder.state==='recording')recorder.stop()},12000);
  }catch{if(gen===state.generation){stream?.getTracks().forEach(t=>t.stop());state.busy=false;render();note('mic')}}
 };
-el('share').onclick=async()=>{try{await navigator.clipboard.writeText(location.href);note('copied')}catch{el('shareFallback').hidden=false;el('shareURL').value=location.href;el('shareURL').select();note('shareFail')}};
+el('share').onclick=async()=>{
+ if(!state.joined||!key||guest||state.peer)return;
+ const gen=state.generation,url=invitationURL();
+ try{await navigator.clipboard.writeText(url);if(gen===state.generation&&key)note('copied')}
+ catch{if(gen!==state.generation||!key)return;el('shareFallback').hidden=false;el('shareURL').value=url;el('shareURL').select();note('shareFail')}
+};
 el('repeat').onclick=()=>{unlock();if(state.last)queueAudio(state.last)};
-for(const id of ['near','far'])el(id).onclick=()=>{mode=id;setURL();render()};
+for(const id of ['near','far'])el(id).onclick=()=>{mode=id;render()};
 el('ui').onchange=()=>{if(!state.joined)el('lang').value=el('ui').value;render()};
 el('lang').onchange=render;
-window.addEventListener('pagehide',()=>{clearTimeout(timer);clearTimeout(recordStop);stream?.getTracks().forEach(t=>t.stop())});
+window.addEventListener('pagehide',()=>{if(state.joined)endRoom(true);else if(state.joining)clean()});
+window.addEventListener('offline',()=>{if(state.joined)endRoom()});
+document.addEventListener('visibilitychange',()=>{
+ if(!state.joined)return;
+ if(document.hidden){wipeContent();render()}
+ else if(Date.now()-lastContact>25000)endRoom();
+});
 const preferred=navigator.language?.slice(0,2);
 if(names[preferred])el('ui').value=el('lang').value=preferred;
 render();
