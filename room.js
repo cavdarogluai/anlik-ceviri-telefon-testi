@@ -52,6 +52,21 @@ Object.assign(words.en,{
  wait:'Send the invitation to the second phone. The first person to use it joins.',same:'Both phones chose the same language.',
  ended:'The conversation ended. Its contents were cleared from this screen.',denied:'This invitation was used or has expired.',offlineEnd:'This phone was cleared. If the server cannot be reached, the room closes after the connection timeout.',
  newRoom:'Create a new room',different:'Choose a language different from the host’s.'});
+Object.assign(words.tr,{
+ talk:'🎙 Otomatik konuşmayı başlat',finish:'Mikrofonu duraklat',
+ limit:'Mikrofon açıkken sırayla konuşun. Kısa bir sessizlikte sözünüz otomatik gönderilir.',
+ ready:'Hazır olduğunuzda mikrofonu başlatın.',listening:'Mikrofon açık · Sizi dinliyor',recording:'Konuşmanız algılandı…',
+ paused:'Mikrofon kapalı.',playing:'Çeviri okunuyor · Mikrofon beklemede',starting:'Mikrofon açılıyor…'});
+Object.assign(words.bg,{
+ talk:'🎙 Започнете автоматичен разговор',finish:'Пауза на микрофона',
+ limit:'Говорете последователно. След кратка пауза репликата се изпраща автоматично.',
+ ready:'Включете микрофона, когато сте готови.',listening:'Микрофонът е включен · Слушане',recording:'Засечена е реч…',
+ paused:'Микрофонът е изключен.',playing:'Преводът се възпроизвежда · Микрофонът изчаква',starting:'Включване на микрофона…'});
+Object.assign(words.en,{
+ talk:'🎙 Start hands-free',finish:'Pause microphone',
+ limit:'Take turns speaking. After a short silence your turn is sent automatically.',
+ ready:'Start the microphone when you are ready.',listening:'Mic on · Listening',recording:'Speech detected…',
+ paused:'Microphone off.',playing:'Playing translation · Mic paused',starting:'Opening microphone…'});
 const w=k=>words[el('ui').value][k];
 const note=k=>{el('notice').textContent=k?w(k):''};
 const activity=k=>{el('activity').textContent=k?w(k):''};
@@ -70,7 +85,8 @@ function invitationURL(){
  return url.href;
 }
 const state={joined:false,joining:false,active:false,busy:false,peer:null,seq:0,generation:0,last:null};
-let timer,media,recordStop,stream,context,player,playGeneration=0,sendID,sendContent;
+let timer,context,player,playGeneration=0,sendID,sendContent;
+let microphone=null;
 function render(){
  document.documentElement.lang=el('ui').value;
  for(const id of ['brand','title','near','far','myLabel','privacy','enter','exitBtn','share','shareLabel','limit','typeLabel','send','subtitles','repeat'])el(id).textContent=w(id);
@@ -78,10 +94,11 @@ function render(){
  for(const id of ['near','far'])el(id).setAttribute('aria-pressed',String(mode===id));
  el('identity').textContent=names[el('lang').value];
  el('peer').textContent=state.peer?(state.peer===el('lang').value?w('same'):w('peer')+' · '+names[state.peer]):w('wait');
- el('talk').textContent=w(state.active?'finish':'talk');
+ el('talk').textContent=w(microphone?'finish':'talk');
+ el('talk').setAttribute('aria-pressed',String(Boolean(microphone)));
  el('talk').classList.toggle('recording',state.active);
  const allowed=state.joined&&state.peer&&state.peer!==el('lang').value&&!state.busy;
- el('talk').disabled=!allowed&&!state.active;
+ el('talk').disabled=!allowed&&!microphone;
  el('send').disabled=!allowed||state.active||!el('draft').value.trim();
  el('enter').textContent=w(guest?'enter':'create');
  el('enter').disabled=state.joining||expired;
@@ -113,9 +130,15 @@ async function play(msg,gen){
  try{
   const res=await request('/speak',{text:msg.text,language:msg.language});
   const buffer=await context.decodeAudioData(await res.arrayBuffer());
-  if(!state.joined||gen!==state.generation||playToken!==playGeneration||state.active)return;
-  player=context.createBufferSource();player.buffer=buffer;player.connect(context.destination);
-  await new Promise(resolve=>{player.onended=resolve;player.start()});player=null;
+  if(!state.joined||gen!==state.generation||playToken!==playGeneration||document.hidden)return;
+  const source=context.createBufferSource();
+  source.buffer=buffer;source.connect(context.destination);player=source;
+  activity('playing');
+  await new Promise(resolve=>{source.onended=resolve;source.start()});
+  source.disconnect();
+  if(player===source)player=null;
+  if(gen===state.generation&&microphone&&!state.busy)activity('listening');
+
  }catch{if(gen===state.generation)activity('blocked')}
 }
 let playback=Promise.resolve();
@@ -126,9 +149,7 @@ function queueAudio(msg){
 function cancelSound(){playGeneration++;if(player){try{player.stop()}catch{}player=null}}
 function wipeContent(){
  viewEpoch++;
- clearTimeout(recordStop);
- if(media){media.ondataavailable=null;media.onstop=null;if(media.state==='recording')media.stop();media=null}
- stream?.getTracks().forEach(t=>t.stop());stream=null;
+ stopMicrophone();
  cancelSound();playback=Promise.resolve();state.active=false;state.last=null;sendID=sendContent=null;
  el('draft').value='';el('log').replaceChildren();el('shareURL').value='';el('shareFallback').hidden=true;
  activity('');
@@ -197,38 +218,49 @@ async function sendText(text,gen){
 }
 el('send').onclick=async()=>{if(state.busy||!state.joined)return;unlock();state.busy=true;render();try{await sendText(el('draft').value.trim(),state.generation)}finally{state.busy=false;render()}};
 el('draft').oninput=render;
+function stopMicrophone(){
+ const current=microphone;
+ microphone=null;state.active=false;
+ current?.stop();
+}
 el('talk').onclick=async()=>{
- if(state.active){if(media?.state==='recording')media.stop();return}
- if(state.busy||!state.peer)return;
- const gen=state.generation,epoch=viewEpoch;
- note('');unlock();cancelSound();state.busy=true;render();
- try{
-  if(!window.MediaRecorder||!navigator.mediaDevices?.getUserMedia)throw Error();
-  const input=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
-  if(gen!==state.generation||epoch!==viewEpoch){input.getTracks().forEach(t=>t.stop());if(gen===state.generation){state.busy=false;render()}return}
-  stream=input;
-  const mime=['audio/webm;codecs=opus','audio/mp4','audio/webm'].find(t=>MediaRecorder.isTypeSupported(t));
-  const recorder=new MediaRecorder(input,mime?{mimeType:mime}:undefined),parts=[];
-  media=recorder;recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data)};
-  recorder.onstop=async()=>{
-   clearTimeout(recordStop);input.getTracks().forEach(t=>t.stop());
-   if(gen!==state.generation)return;
-   state.active=false;state.busy=true;render();activity('heard');
+ if(microphone){stopMicrophone();activity('paused');render();return}
+ if(!state.joined||!state.peer||state.busy)return;
+ unlock();note('');
+ const gen=state.generation;
+ const current=new HandsFreeInput(context,{
+  isBlocked:()=>microphone!==current||document.hidden||state.busy||Boolean(player),
+  onVoice:speaking=>{
+   if(microphone!==current)return;
+   state.active=speaking;render();
+   if(speaking)activity('recording');
+  },
+  onError:()=>{
+   if(microphone===current){stopMicrophone();activity('paused');note('mic');render()}
+  },
+  onSegment:async blob=>{
+   if(microphone!==current||gen!==state.generation)return;
+   state.busy=true;render();activity('heard');
    try{
-    const blob=new Blob(parts,{type:recorder.mimeType});
     const audio=await new Promise((ok,fail)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=fail;reader.readAsDataURL(blob)});
-    if(gen!==state.generation)return;
+    if(microphone!==current)return;
     const result=await json('/transcribe',{audio,mime:blob.type},90000);
-    if(gen!==state.generation)return;
+    if(microphone!==current||gen!==state.generation)return;
     const text=(result.text||'').trim();
-    if(epoch!==viewEpoch)return;
-    if(text)await sendText(text.slice(0,400),gen);else activity('empty');
-   }catch(e){if(gen===state.generation){if(e.status===422){activity('empty')}else{activity('');note('error')}}}
-   finally{if(gen===state.generation){state.busy=false;render()}}
-  };
-  recorder.start();state.active=true;state.busy=false;activity('recording');render();
-  recordStop=setTimeout(()=>{if(recorder.state==='recording')recorder.stop()},12000);
- }catch{if(gen===state.generation){stream?.getTracks().forEach(t=>t.stop());state.busy=false;render();note('mic')}}
+    if(text)await sendText(text.slice(0,400),gen);
+   }catch(e){if(microphone===current&&e.status!==422)note('error')}
+   finally{
+    if(gen===state.generation){state.busy=false;render();if(microphone===current&&!player)activity('listening')}
+   }
+  }
+ });
+ microphone=current;activity('starting');render();
+ try{
+  await current.start();
+  if(microphone===current){activity('listening');render()}
+ }catch{
+  if(microphone===current){stopMicrophone();activity('paused');note('mic');render()}
+ }
 };
 el('share').onclick=async()=>{
  if(!state.joined||!key||guest||state.peer)return;
